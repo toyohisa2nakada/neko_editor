@@ -1,7 +1,7 @@
 _suika_release_created_by_batfile/
 3d_models/
 build/
-libs/
+libs/*/
 libs_backup/
 refs/
 temp/

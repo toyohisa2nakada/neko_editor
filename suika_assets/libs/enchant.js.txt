@@ -1,0 +1,14 @@
+v0.8.3-b
+https://github.com/ghelia/enchant.js-builds
+
+download at 2023.12.29
+
+javascriptのECMAScript 6 で導入されたnew Mapをこの時点のenchant.jsが上書きしてしまうので、以下の修正を加えた。
+enchant.js 141行目
+if(prop !== "Map")を追加
+
+またiPhoneで勝手に画面サイズ？を変更されるため、以下の修正を加えた。
+enchant.js 389行目
+return true; を追加
+
+これでenchantのmapは使えないが、Soundのみを使用するので今回は問題ない。

@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+        }
+
+        #header {
+            /* 自動サイズ調整を無効に */
+            flex: 0 0 auto;
+            height: 20vh;
+            padding: 2vh;
+            background-color: #f0f0f0;
+            border-bottom: 1px solid #ccc;
+        }
+
+        #content {
+            /* 余白いっぱいまで伸ばす */
+            flex-grow: 1;
+
+            background-image: url('suika_assets/images/touchpad.png');
+            background-color: "#ffffff";
+            background-size: contain;
+            background-repeat: no-repeat;
+            background-position: center;
+            opacity: 0.2;
+
+            display: flex;
+            flex-direction: column;
+        }
+
+        #footer {
+            flex: 0 0 auto;
+            height: 6vh;
+            background-color: #8f8f8f;
+            display: flex;
+            /* 水平方向の中央寄せ */
+            justify-content: center;
+            /* 垂直方向の中央寄せ */
+            align-items: center;
+        }
+
+        #obj_type_index {
+            margin: 48px;
+            text-align: center;
+            font-size: 48px;
+            font-weight: bolder;
+            z-index: 1000;
+        }
+
+        #drop {
+            width: 100%;
+            height: 100%;
+        }
+
+        #create {
+            display: none;
+        }
+    </style>
+    <title>スイカゲームに敬意を表して模倣したゲームのコントローラ</title>
+    <script src="libs/hammer.min.js"></script>
+</head>
+
+<body>
+    <div id="header">
+        <button id="drop">drop</button>
+    </div>
+    <div id="content">
+        <button id="create">create</button>
+        <div id="obj_type_index"></div>
+    </div>
+    <div id="footer">
+        <div id="footer_content">スイカゲームに敬意を表して模倣したゲーム</div>
+    </div>
+</body>
+
+<script type="module">
+    // websocket
+    import { CommClient } from "./libs/CommClient.mjs";
+    CommClient.init(`suika_client_${Date.now()}`, {
+        text: msg => {
+            const data = JSON.parse(msg.data);
+            game.next_obj = data.cmd;
+            ({
+                reset: data => {
+                    reset_next();
+                },
+                ready: data => {
+                    document.getElementById("content").style.backgroundColor = next_obj_inf[data.obj_type_index];
+                    document.getElementById("obj_type_index").innerText = data.obj_type_index;
+                },
+            })[game.next_obj](data);
+        },
+        server_cmd: msg => {
+            CommClient.send({ cmd: "set_type", type: "controller" });
+            if (msg.type === "opened") {
+                // next_objの要求
+                CommClient.send({ to_id: "cameras", cmd: "text", data: '{"cmd":"create"}' });
+            }
+        },
+    }, () => {
+        console.log("websocket closed");
+    });
+
+    // next_objの設定
+    const next_obj_inf = [
+        "#ffffff",
+        "#F30508",
+        "#F46D4B",
+        "#A570FF",
+        "#FFAD01",
+        "#FD8511",
+        "#FA1719",
+        "#FAF05C",
+        "#FDCCC4",
+        "#38BD0A",
+    ];
+
+    // ゲーム管理オブジェクト
+    const game = {
+        // wating: createの要求は送信したがviewerからの応答がまだない
+        // ready:  viewerからの応答がある。viewerでは画面上部にobjectが表示されている。
+        next_obj: "wating",
+    };
+
+    // ボール状態のリセット
+    const reset_next = () => {
+        document.getElementById("content").style.backgroundColor = next_obj_inf[0];
+        document.getElementById("obj_type_index").innerText = "";
+        game.next_obj = "wating";
+        setTimeout(() => {
+            CommClient.send({ to_id: "cameras", cmd: "text", data: '{"cmd":"create"}' });
+        }, 1000);
+    };
+
+
+    document.getElementById("create").addEventListener("click", e => {
+        CommClient.send({ to_id: "viewer", cmd: "text", data: '{"cmd":"create"}' });
+    })
+    document.getElementById("drop").addEventListener("click", e => {
+        if (game.next_obj === "ready") {
+            CommClient.send({ to_id: "viewer", cmd: "text", data: '{"cmd":"drop","param":{"id":0}}' });
+            reset_next();
+        } else {
+            alert("お待ちください。まだ要求したボールは画面にスクリーンに表示されていません。")
+        }
+    })
+
+    const handlers = {
+        panstart: function (ev) {
+            this._center0 = { ...ev.center };
+        },
+        panmove: function (ev) {
+            const dp = ["x", "y"].map(e => ev.center[e] - this._center0[e]);
+            // console.log(dp);
+            this._center0 = { ...ev.center };
+            if (game.next_obj === "ready") {
+                CommClient.send({
+                    to_id: "viewer",
+                    cmd: "text",
+                    data: `{"cmd":"move","param":[${dp[0]},${dp[1]}]}`,
+                });
+            }
+        },
+        panend: function (ev) {
+        },
+    };
+    const hammer = new Hammer(document.getElementById("content"));
+    hammer.get("pan").set({ direction: Hammer.DIRECTION_ALL });
+    Object.keys(handlers).forEach(e => hammer.on(e, handlers[e].bind(handlers)));
+
+</script>
+
+</html>

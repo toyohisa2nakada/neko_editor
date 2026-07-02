@@ -1,0 +1,13 @@
+{
+  "name": "3D Suika Game",
+  "short_name": "3D Suika",
+  "start_url": "https://www.pecode.com/suika/suika.html",
+  "display": "standalone",
+  "icons": [
+    {
+      "src": "icon192x192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    }
+  ]
+}

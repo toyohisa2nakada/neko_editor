@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html>
+
+<!--
+-->
+
+<head>
+    <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+        }
+
+        #header {
+            width: 100%;
+            height: 120px;
+        }
+
+        #canvas {
+            position: absolute;
+            left: 0;
+            top: 0;
+        }
+
+        #contents {
+            position: relative;
+            z-index: 100;
+        }
+
+        #loading {
+            font-size: xx-large;
+        }
+    </style>
+    <script src="./libs/hammer.min.js"></script>
+</head>
+
+<body>
+    <div id="contents">
+        <div id="header">
+            <div id="message">
+                <span id="loading"></span>
+                <span id="score"></span>
+                <button id="play_button">replay</button>
+            </div>
+        </div>
+    </div>
+    </div>
+    <canvas id="canvas"></canvas>
+</body>
+<script async src="https://ga.jspm.io/npm:es-module-shims@1.8.3/dist/es-module-shims.js"></script>
+<script type="importmap">
+    {
+        "imports": {
+            "three": "./libs/three.js-master.r176/build/three.module.js",
+            "three/addons/": "./libs/three.js-master.r176/examples/jsm/"
+        }
+    }
+</script>
+
+<script type="module">
+
+    import { Canvas3D } from "./libs/Canvas3D.js";
+
+    // 配列の最初でオブジェクトを作成して、そのあとの関数で値をセットする。
+    // Array.prototype.a2e = function () { return this.reduce((e, f) => { f(e); return e; }); }
+
+    // 配列の最初でオブジェクトを指定して、そのあとの関数で値をセットする。Object.keysで一覧に現れないようにenumerable:falseとしている。
+    // [document.createElement("div"),e=>e.style.cssText="display:inline-block"].a2e() のようにして使用する。
+    [Array, "a2e"].reduce((a, e) => { a.prototype[e] = function () { return this.reduce((e, f) => { f(e); return e; }); }; Object.defineProperty(a.prototype,e,{enumerable: false});})
+
+    // const rigid_bodies = [];
+    // const add_3d_object_model = async function ({ pos }) {
+    //     rigid_bodies.push(await Canvas3D.createModelWithPhysics({
+    //         view: {
+    //             type: "model",
+    //             url: `3d_models/cat/cat_idle.json?${Date.now()}`, model_collision_shape: "box", sz: [20, 50, 30],
+    //         },
+    //         mass: 1, pos, vel: [0, 0, 0], angVel: [0, (Math.random() - 0.5) * 5, 0], //quat:[[1, 0, 0], Math.PI],
+    //     }));
+    // };
+
+    document.body.addEventListener("keydown", e => {
+        // console.log(e.key);
+        const rect = canvas.getBoundingClientRect();
+        // console.log(rect);
+        ({
+            "a": () => {
+                // add_3d_object_model({ pos: [rect.width / 2, -10, 0] });
+            },
+        })[e.key]?.();
+    });
+
+    // three.jsなどで使えるパフォーマンスモニター(オリジナルを少し修正している)
+    const init_stats_max_fps = 90;
+    import { Stats } from "./libs/Stats.min.mjs";
+    const setupStats = (parent) => {
+        const stats = new Stats();
+        // 更新頻度の高い独自のFPSを表示するパネルを追加する。描画は、stats.customFpsPanel.updateによりfps値は独自に計算したものを与える。
+        stats.customFpsPanel = stats.addPanel(new Stats.Panel('FPS', '#0ff', '#002'));
+        stats.showPanel(stats.domElement.children.length - 1);
+        // const parent = document.getElementById("capture_target_contents");
+        stats.domElement.style.cssText += ";display:inline-block";
+        parent.appendChild(stats.domElement);
+        parent.appendChild([
+            document.createElement("div"),
+            // e => e.appendChild(document.createTextNode(` y軸の最大値 ${init_stats_max_fps}fps`)),
+            e => e.style.cssText = "display:inline-block",
+        ].a2e());
+        return stats;
+    };
+    const stats = setupStats(header);
+
+    let prev_tm = performance.now();
+    let frame_counter = 0;
+    const render = async (tm) => {
+        const dt = tm - prev_tm;
+
+        Canvas3D.render();
+
+        stats.update();
+        stats.customFpsPanel.update(1000.0 / dt, init_stats_max_fps);
+
+        requestAnimationFrame(render);
+        prev_tm = tm;
+        frame_counter += 1;
+    };
+    requestAnimationFrame(render);
+
+
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    await Canvas3D.init("libs/three.js-master.r176");
+    await Canvas3D.init_canvas(canvas, { enable_pointer_event: false });
+
+    const game = {
+        playing: true,
+        scores: [],
+        score: () => {
+            return game.scores.reduce((a, e) => a + e, 0);
+        },
+        display: () => {
+            if (game.playing) {
+                score.innerText = `score ${game.score()}`;
+            } else {
+                score.innerText = `Game OVER score ${game.score()}`;
+            }
+        },
+        add_score: sc => {
+            game.scores.push(sc);
+            game.display();
+        },
+        gameover: () => {
+            game.scores.splice(game.scores.length - 1, 1);
+            game.playing = false;
+            play_button.hidden = false;
+            ready = undefined;
+            game.display();
+        },
+        is_playing: () => {
+            return game.playing;
+        },
+        replay: async () => {
+            play_button.hidden = true;
+            game.playing = true;
+            game.scores = [];
+            created_rigidbodies.forEach(e => {
+                Canvas3D.deleteModelWithPhysics(e);
+            })
+            loading.innerText = "loading";
+            ready = await create_next_ready();
+            loading.innerText = "";
+            game.display();
+        },
+    };
+    play_button.addEventListener("click", e => {
+        game.replay();
+    });
+
+    // ground object
+    const ground_pos = [canvas.width / 2, canvas.height / 2 + 200, 0];
+    const ground_sz = [160, 60, 160];
+    const ground = await Canvas3D.createModelWithPhysics({
+        view: { type: "box", sz: ground_sz, color: 0xff0000, }, mass: 0, p: ground_pos,
+    });
+
+    let ready = undefined;
+    const ready_pos_y = 100;
+    let created_rigidbodies = [];
+    const create_next_ready = async () => {
+        const r = await Canvas3D.createModelWithPhysics({
+            view: {
+                type: "model",
+                url: "3d_models/cat/cat_idle.json", model_collision_shape: "box", sz: [20, 50, 30],
+            },
+            mass: 0.01, p: [canvas.width / 2, ready_pos_y, 0], vel: [0, 0, 0], quat: [[0, 1, 0], 1],/*quat: [[0, 1, 0], (Math.random() - 0.5) * 5],*/
+            update: function (opts) {
+                if (opts.removed) {
+                    game.gameover();
+                }
+// if(debug_debug){
+//     console.log("--")
+//     this.setActivationState(Ammo.ACTIVE_TAG);
+//     // this.userData.set_picking(true);
+// }
+// console.log(this);
+// console.log(this.isActive());
+            },
+        });
+        r.userData.set_picking(true);
+        created_rigidbodies.push(r);
+// r.setSleepingThresholds(10, 10);
+// r.setActivationState(Ammo.ACTIVE_TAG);
+        return r;
+    };
+
+// let debug_debug = false;
+// document.addEventListener("keydown",e=>{
+//     debug_debug = e.key==="a";
+// })
+
+    const handlers = {
+        panstart: ev => {
+        },
+        panmove: ev => {
+            ready?.userData.set_pos({ p: [ev.center.x, ready_pos_y, 0] })
+        },
+        panend: async ev => {
+            if (game?.is_playing()) {
+                ready.userData.set_picking(false);
+                setTimeout(async () => {
+                    if (game?.is_playing()) {
+                        game.add_score(1);
+                        ready = await create_next_ready();
+                    }
+                }, 500);
+            }
+        },
+    };
+    const hammer = new Hammer(document.body);
+    hammer.get("pan").set({ direction: Hammer.DIRECTION_ALL });
+    Object.keys(handlers).forEach(e => hammer.on(e, handlers[e]));
+
+    await game.replay();
+
+</script>
+
+</html>

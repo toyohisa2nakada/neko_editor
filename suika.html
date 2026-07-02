@@ -1,0 +1,894 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <!-- PWA -->
+    <link rel="manifest" href="./suika_assets/suikaPWA/manifest.json">
+
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+        }
+
+        #header {
+            height: 80px;
+            position: relative;
+            z-index: 2;
+
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+
+            padding: 0px 120px;
+        }
+
+        #header>* {
+            margin: 0px 2px;
+        }
+
+
+        #canvas3d {
+            position: absolute;
+            left: 0;
+            top: 0;
+        }
+
+        #contents {
+            position: relative;
+            z-index: 100;
+        }
+
+        #message {
+            display: inline-block;
+            width: 80px;
+        }
+
+        #camera_controller {
+            position: absolute;
+            left: 0px;
+            top: 0px;
+            display: none;
+        }
+
+        .select_label {
+            margin: 0;
+            font-size: xx-small;
+        }
+
+        .select_elem {
+            width: 50px;
+        }
+
+        #make_pair_panel {
+            display: none;
+        }
+
+        #log {
+            position: absolute;
+        }
+
+        #score {
+            visibility: visible;
+        }
+    </style>
+    <title>スイカゲームに敬意を表して模倣したゲーム</title>
+    <script src="libs/hammer.min.js"></script>
+</head>
+
+<body>
+    <div id="screen"></div>
+    <div id="contents">
+        <div id="header">
+            <span id="score"></span>
+            <button id="replay_button">replay</button>
+            <span id="message"></span>
+
+            <div id="threejs_camera_panel" class="">
+                <label for="threejs_camera" class="select_label">視点</label>
+                <select id="threejs_camera" class="select_elem">
+                    <option value="none">なし</option>
+                    <option value="acc">スマホを傾ける</option>
+                    <option value="face">顔を動かす</option>
+                </select>
+            </div>
+
+            <div id="ball_type_panel" class="select_panel">
+                <label for="ball_type" class="select_label">ball</label>
+                <select id="ball_type" class="select_elem">
+                    <option value="simple">シンプル</option>
+                    <option value="solar_system">太陽系惑星</option>
+                    <!-- <option value="totoro">トトロ</option> -->
+                </select>
+            </div>
+
+            <div id="make_pair_panel" class="select_panel">
+                <label for="make_pair" class="select_label">ペア</label>
+                <select id="make_pair" class="select_elem">
+                    <option value="standalone">単独</option>
+                    <option value="host">ホスト</option>
+                    <option value="guest">ゲスト</option>
+                </select>
+            </div>
+        </div>
+        <canvas id="canvas3d"></canvas>
+        <div id="log"></div>
+    </div>
+    <div id="camera_controller"></div>
+
+</body>
+<script async src="https://ga.jspm.io/npm:es-module-shims@1.8.3/dist/es-module-shims.js"></script>
+<script type="importmap">
+    {
+        "imports": {
+            "three": "./libs/three.js-master.r176/build/three.module.js",
+            "three/addons/": "./libs/three.js-master.r176/examples/jsm/"
+        }
+    }
+</script>
+
+<script type="module">
+
+    // game parameter
+    const params = {
+        // ステージ周りの壁の高さ
+        wall_height: 20,
+        // ボールの質量
+        // 質量 = base + (coef * ${ball_number}) ^ exp で計算される。
+        // coefを0にするとすべてbaseになる。
+        // expをマイナスにすると大きいボールほど相対的に軽くなる。
+        ball_mass_effect: {
+            base: 0.1,
+            coef: 10,
+            exp: -1,
+        },
+
+        // 選択可能なオプションのデフォルト
+        defaults: {
+            threejs_camera: "acc",
+            ball_type: "simple",
+        },
+    };
+
+    // 機能のモジュール化
+    // camera -> face detectはモデルファイルの読み込み等に時間がかかるため、
+    // 使用しない場合には、読み込まないようにする。
+    const modules = {
+        _camera: (await import("./suika_assets/suikaModules/suikaModule_camera.js"))._camera,
+        _acc: (await import("./suika_assets/suikaModules/suikaModule_acc.js"))._acc,
+        _values: {
+            init: async function () {
+                this.create_values = (await import("./libs/values.js")).create_values;
+            }
+        },
+        use: async function (module) {
+            await module.init();
+        },
+    };
+
+    // PWA
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('./suika_assets/suikaPWA/sw.js');
+    }
+
+
+    // URLparameter
+    const html_params = [...new URLSearchParams(location.search).entries()].
+        reduce((obj, e) => ({ ...obj, [e[0]]: e[1] }), {});
+    console.log("html parameters", html_params);
+
+    // game parameterのアップデート
+    params.wall_height = html_params.wall_height ?? params.wall_height;
+
+
+    // 配列の最初でオブジェクトを指定して、そのあとの関数で値をセットする。Object.keysで一覧に現れないようにenumerable:falseとしている。
+    // [document.createElement("div"),e=>e.style.cssText="display:inline-block"].a2e() のようにして使用する。
+    [Array, "a2e"].reduce((a, e) => {
+        a.prototype[e] = function () { return this.reduce((e, f) => { f(e); return e; }); };
+        Object.defineProperty(a.prototype, e, { enumerable: false });
+    });
+    [Array, "choice"].reduce((a, e) => {
+        a.prototype[e] = function () { return this[Math.floor(this.length * Math.random())]; };
+        Object.defineProperty(a.prototype, e, { enumerable: false });
+    });
+
+    // htmlエレメントに出力するデバッグ用プリント関数
+    const log = (msg, options = {}) => {
+        const { br, append } = Object.assign({ br: true, append: true }, options);
+        if (append !== true) {
+            document.getElementById("log").innerText = "";
+        }
+        document.getElementById("log").appendChild([
+            document.createElement("span"),
+            e => e.innerText = msg,
+        ].a2e());
+        if (br) {
+            document.getElementById("log").appendChild([
+                document.createElement("br"),
+            ].a2e());
+        }
+    };
+
+    // uuid
+    const create_uuid = () => {
+        return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
+            const r = Math.random() * 16 | 0, v = c === 'x' ? r : (r & 0x3 | 0x8);
+            return v.toString(16);
+        });
+    };
+
+    // 効果音のセットアップ(enchat.jsのラップオブジェクト)
+    import { sounds } from "./suika_assets/libs/enchant_js_sound.js";
+
+    // 3d canvasのセットアップ
+    import { Canvas3D } from "./libs/Canvas3D.js";
+    const threejs_path = "./libs/three.js-master.r176";
+    const canvas3d_elem = document.getElementById("canvas3d");
+    canvas3d_elem.width = window.innerWidth;
+    canvas3d_elem.height = window.innerHeight;
+
+    // importmap非対応に対処するために、Canvas3D.initの前に関数ではないimport文で関連モジュールを初期化しておく。
+    // 理由は分からないが、es-module-shims.jsによってimport文のimportmapは対応できるが、import関数だと読み込みに失敗する。
+    await Canvas3D._load_script(`${threejs_path}/examples/jsm/libs/ammo.wasm.js`);
+    import * as THREE from 'three';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    Canvas3D._d3.THREE = THREE;
+    Canvas3D._d3.GLTFLoader = GLTFLoader;
+
+    await Canvas3D.init(threejs_path, { log });
+    await Canvas3D.init_canvas(canvas3d_elem, {
+        enable_pointer_event: false,
+        // 背景画像の入手先 https://game-materials.com/white-empty-room/
+        background: `./suika_assets/images/background_${Math.trunc(Math.random() * 5 + 1).
+            toString().padStart(2, "0")}.png`
+    });
+
+    // three.jsなどで使えるパフォーマンスモニター(オリジナルを少し修正している)
+    const init_stats_max_fps = 90;
+    import { createStats } from "./libs/Stats.min.mjs";
+    const stats = createStats(document.getElementById("header"));
+
+    // game controll object
+    const game = {
+        _playing: false,
+        _elems: {
+            score: document.getElementById("score"),
+            message: document.getElementById("message"),
+            replay_button: document.getElementById("replay_button"),
+        },
+        _message_timer_id: undefined,
+        _scores: [],
+        score: function () {
+            return this._scores.reduce((a, e) => a + e, 0);
+        },
+        display: function (message_json) {
+            this._elems.score.innerText = `score ${this.score()}`;
+            if (message_json !== undefined) {
+                clearInterval(this._message_timer_id);
+                if (message_json.clear !== undefined) {
+                    this._message_timer_id = undefined;
+                    this._elems.message.innerText = "";
+                } else if (message_json.message?.length > 0) {
+                    this._elems.message.innerText = message_json.message;
+                }
+            }
+        },
+        add_score: function (sc) {
+            this._scores.push(sc);
+            this.display();
+        },
+        gameover: function () {
+            this._scores.splice(this._scores.length - 1, 1);
+            this._playing = false;
+            this._elems.replay_button.hidden = false;
+            delete_next_obj(next_obj);
+            next_obj = undefined;
+            this.display({ message: "Game Over" });
+        },
+        is_playing: function () {
+            return this._playing;
+        },
+        replay: async function () {
+            ground_mgr.start_wall_height_animation(params.wall_height);
+            this._elems.replay_button.hidden = true;
+            shooter.clear_all_shots();
+            this._playing = true;
+            this._scores = [];
+            delete_next_obj(next_obj);
+            next_obj = undefined;
+            created_rigidbodies.forEach(e => {
+                Canvas3D.deleteModelWithPhysics(e);
+            })
+            created_rigidbodies.length = 0;
+            if (html_params.type !== "viewer") {
+                next_obj = await create_next_obj();
+            }
+            game.display({ clear: true });
+        },
+    };
+    game._elems.replay_button.addEventListener("click", e => {
+        game.replay();
+    });
+    game.display();
+
+    // ground object
+    const ground_mgr = {
+        _ground_pos: [canvas3d_elem.width / 2, canvas3d_elem.height / 2 + 200, 0],
+        _ground_sz: [260, 180, 260],
+        _objs: { ground: undefined, walls: [] },
+        _wall_height_animation: { doing: false, y0: undefined, y1: undefined, yb: undefined, st_msec: undefined, duration_msec: 1000 },
+        ground_pos: function () {
+            return this._ground_pos;
+        },
+        create_ground: async function () {
+            this._objs.ground = await Canvas3D.createModelWithPhysics({
+                view: { type: "box", sz: this._ground_sz, color: 0xf3d186, opacity: 1., },
+                mass: 0, p: this._ground_pos,
+            });
+        },
+        create_walls: async function (wall_height) {
+            const promises = [];
+            for (const i of [...Array(4).keys()]) {
+                const p = [
+                    ((i - 1) % 2) * this._ground_sz[0] / 2 + this._ground_pos[0],
+                    this._ground_pos[1] - this._ground_sz[1] / 2 - wall_height / 2,
+                    ((i - 2) % 2) * this._ground_sz[2] / 2 + this._ground_pos[2]
+                ];
+                const sz = [
+                    (i % 2) * this._ground_sz[0],
+                    wall_height,
+                    ((i + 1) % 2) * this._ground_sz[2]
+                ].map(e => Math.max(1, e));
+                promises.push(Canvas3D.createModelWithPhysics({
+                    view: { type: "box", sz, color: 0xf3d186, opacity: 0.3 },
+                    mass: 0, p,
+                }));
+            }
+            this._objs.walls.push(...(await Promise.all(promises)));
+            this._wall_height_animation.yb = this._objs.walls[0].userData.get_pos().p[1] + wall_height;
+        },
+        start_wall_height_animation: function (wall_height) {
+            const p0 = this._objs.walls[0].userData.get_pos().p;
+            this._wall_height_animation.y0 = p0[1];
+            this._wall_height_animation.y1 = this._wall_height_animation.yb - wall_height;
+            if (this._wall_height_animation.y0 === this._wall_height_animation.y1) {
+                return;
+            }
+            this._wall_height_animation.st_msec = performance.now();
+            this._wall_height_animation.doing = true;
+
+        },
+        wall_height_animation_update: function () {
+            if (this._wall_height_animation.doing !== true) {
+                return;
+            }
+            let ratio = (performance.now() - this._wall_height_animation.st_msec) / this._wall_height_animation.duration_msec;
+            // console.log("ratio",ratio)
+            if (ratio >= 1) {
+                this._wall_height_animation.doing = false;
+                ratio = 1;
+            }
+            const [y0, y1] = [this._wall_height_animation.y0, this._wall_height_animation.y1];
+            const y = ratio * (y1 - y0) + y0;
+            this._objs.walls.forEach(e => {
+                const p = e.userData.get_pos().p;
+                e.userData.set_pos({ p: [p[0], y, p[2]] });
+            })
+        },
+        // delete_walls: function () {
+        //     this._objs.walls.forEach(e => Canvas3D.deleteModelWithPhysics(e));
+        //     this._objs.walls.length = 0;
+        // },
+        // x,zの値を最大値、最小値で頭打ちにする。ただしyは固定でnext_obj_pos_yを使用する。
+        make_ranged: function () {
+            const xmin = this._ground_pos[0] - this._ground_sz[0] / 2;
+            const xmax = this._ground_pos[0] + this._ground_sz[0] / 2;
+            const zmin = this._ground_pos[2] - this._ground_sz[2] / 2;
+            const zmax = this._ground_pos[2] + this._ground_sz[2] / 2;
+            const margin = 12;
+            return (x, z) => ([
+                Math.min(Math.max(xmin + margin, x), xmax - margin),
+                next_obj_pos_y,
+                Math.min(Math.max(zmin + margin, z), zmax - margin)
+            ]);
+        },
+    }
+    ground_mgr.create_ground();
+    await ground_mgr.create_walls(params.wall_height);
+    ground_mgr.start_wall_height_animation(0);
+    const ranged = ground_mgr.make_ranged();
+
+
+    // 次のボールの準備
+    const next_obj_pos_y = 100;
+    let next_obj = undefined;
+    const created_rigidbodies = [];
+    // スイカゲーム用のrigidbodyを作成する。
+    const create_obj = async ({ uuid, obj_type_index, obj_type, p, r, }) => {
+        if (game.is_playing() === false) {
+            return undefined;
+        }
+        uuid ??= create_uuid();
+        obj_type ??= "simple";
+
+        // obj_type_index (1-9) からモデルのファイル名、コリジョンのサイズを得る。
+        const obj_type_index_2_model_data = i => {
+            return {
+                // 番号ボールバージョン
+                simple: i => ({ url: `3d_models/simple_ball/simple_ball${i}.glb`, r: i * 10 * 0.95 }),
+                // 太陽系バージョン 月、火星、金星、地球、海王星、土星、木星
+                solar_system: i => ([
+                    { url: "3d_models/solar_system/moon.glb", r: 0.0298 * 100 * 0.95 },
+                    { url: "3d_models/solar_system/mars.glb", r: 0.0582 * 100 * 0.95 },
+                    { url: "3d_models/solar_system/venus.glb", r: 0.1039 * 100 * 0.95 },
+                    { url: "3d_models/solar_system/earth.glb", r: 0.1094 * 100 * 0.95 },
+                    { url: "3d_models/solar_system/neptune.glb", r: 0.4228 * 100 * 0.95 },
+                    { url: "3d_models/solar_system/saturn.glb", r: 1.0000 * 100 * 0.95 },
+                    { url: "3d_models/solar_system/jupiter.glb", r: 1.2006 * 100 * 0.95 },
+                ][i - 1]),
+                totoro: i => ({ url: "3d_models/totoro/totoro.glb", r: 6 * 10 * 0.95 }),
+            }[obj_type](i);
+        };
+
+        // obj_type_indexから質量を計算する
+        const idx2mass = (obj_type_index) => {
+            return params.ball_mass_effect.base +
+                Math.pow(params.ball_mass_effect.coef * obj_type_index, params.ball_mass_effect.exp);
+        };
+
+        // rigidbodyの更新時のコールバック関数、thisはrigidbodyに束縛されてコールされる。
+        const update = function (opts, collided) {
+            if (opts.removed) {
+                created_rigidbodies.splice(created_rigidbodies.indexOf(this), 1);
+                game.gameover();
+            }
+            collided.call(this);
+        };
+        // collision発生時のコールバック関数, thisはrigidbodyに束縛されてコールされる。
+        const collided = async function () {
+            const collided_model = this.userData.collided_rigidBodies.
+                filter(e => e.userData.view?.type === "model" && e.userData.obj_type_index === this.userData.obj_type_index)[0];
+            if (this.userData._to_delete === undefined &&
+                this.userData.picking === false &&
+                collided_model?.userData._to_delete === undefined &&
+                collided_model?.userData.picking === false &&
+                collided_model?.userData.obj_type_index === this.userData.obj_type_index) {
+
+                collided_model.userData._to_delete = true;
+                this.userData._to_delete = true;
+
+                // collision animation
+                [collided_model, this].map(obj => created_rigidbodies.findIndex(e => e === obj)).forEach(idx => {
+                    created_rigidbodies.splice(idx, 1);
+                })
+                collision_animation.start({
+                    objs: [this, collided_model],
+                    Canvas3D, create_model, sounds, create_uuid, update
+                });
+                return;
+            }
+        }
+        obj_type_index ??= [...Array(3).keys()].choice() + 1;
+
+        const create_model = async ({ obj_type_index, uuid, p, v, update }) => {
+            return await Canvas3D.createModelWithPhysics({
+                userData: { obj_type_index, uuid },
+                view: {
+                    type: "model", model_collision_shape: "sphere", opacity: 0.2,
+                    url: obj_type_index_2_model_data(obj_type_index).url, r: obj_type_index_2_model_data(obj_type_index).r,
+                },
+                mass: idx2mass(obj_type_index), p, v: [0, 0, 0],
+                r: [[1, 0, 0], 0],
+                update: function (opts) {
+                    update.call(this, opts, collided);
+                },
+            });
+        };
+        const obj = await create_model({ obj_type_index, uuid, p, v: [0, 0, 0], update });
+        created_rigidbodies.push(obj);
+        return obj;
+    };
+
+    // 次に落とすオブジェクトを生成する。
+    const create_next_obj = async (params = { ray: true }) => {
+        const obj = await create_obj({
+            p: [canvas3d_elem.width / 2, next_obj_pos_y, 0],
+            obj_type: document.getElementById("ball_type").value,
+        });
+        obj.userData.set_picking(true);
+        obj.userData.set_collision_size([0, 0, 0]);
+        obj.userData.p0 = obj.userData.get_pos().p;
+
+        // ray テスト
+        // const ray = new THREE.Mesh(
+        //     new THREE.CylinderGeometry(0.01, 0.01, 10.0, 32),
+        //     new THREE.MeshBasicMaterial({ color: 0x00ff00 }));
+        // ray.position.copy(new THREE.Vector3(...obj.userData.get_pos().physical_p));
+        // Canvas3D._d3.scene.add(ray);
+        // ray テスト
+        const dp = [0, ground_mgr.ground_pos()[1] - next_obj_pos_y, 0];
+        const ray = params.ray ? await Canvas3D.createModel({
+            view: { type: "cylinder", sz: [0.75, 0.75, dp[1]], texture: "suika_assets/images/texture_ray.png", opacity: 1.0, color: 0xffffff },
+            p: obj.userData.get_pos().p.map((e, i) => e + dp[i] / 2),
+            // p: obj.userData.get_pos().p,
+        }) : undefined;
+        // console.log(obj.userData.get_pos().p)
+        // console.log(obj.userData.get_pos().p.map((e, i) => e + dp[i]));
+        return { obj, ray };
+    }
+    // 次に落とすオブジェクトを削除する。
+    const delete_next_obj = (obj) => {
+        const index = created_rigidbodies.indexOf(obj?.obj);
+        if (index !== -1) {
+            Canvas3D.deleteModelWithPhysics(obj.obj);
+            created_rigidbodies.splice(index, 1);
+
+            // ray テスト
+            // Canvas3D._d3.scene.remove(obj.ray);
+            Canvas3D.deleteModel(obj.ray);
+        }
+    }
+    // 次に落とすオブジェクトを落とす。
+    const drop_next_obj = (obj) => {
+        if (game.is_playing()) {
+            obj.obj.userData.set_picking(false);
+            obj.obj.userData.set_collision_size();
+            sounds.play("papa");
+            Canvas3D.deleteModel(obj.ray);
+
+            // particles
+            obj.obj.userData.add_particles({
+                type: "CONFETTI",
+                init: { size: obj.obj.userData.view.r * Canvas3D.get_ThreeJS_scale() * 2 },
+                radius: obj.obj.userData.view.r * Canvas3D.get_ThreeJS_scale(),
+            });
+        }
+    };
+    // 次に落とすオブジェクトを移動する。
+    const move_next_obj = (obj, { x, dx, z, dz }) => {
+        if (x !== undefined && z != undefined) {
+            obj.obj.userData.set_pos({ p: ranged(x, z) });
+
+        } else if (dx !== undefined && dz !== undefined) {
+            const p = obj.obj.userData.get_pos();
+            obj.obj.userData.set_pos({ p: ranged(p.p[0] + dx, p.p[2] + dz) })
+        }
+
+        const sz = obj.ray.userData.get_sz();
+        const dp = [0, sz[2], 0];
+        obj.ray.userData.set_pos({ p: obj.obj.userData.get_pos().p.map((e, i) => e + dp[i] / 2) });
+    };
+    // オブジェクトをショットする。
+    const shooter = {
+        _shots: [],
+        _shot_phys_update: function (params) {
+            if (params.obj.userData.collided_rigidBodies.length === 0) {
+                return;
+            }
+            const mag_limit = 1000;
+            const mag_vel = Math.sqrt(params.obj.userData.get_vel().vel.
+                map(e => Math.pow(e, 2)).reduce((a, e) => a + e));
+            // console.log(mag_vel);
+            if ((params.obj.userData.mag_vel0 ?? mag_limit) <= mag_limit && mag_vel > mag_limit) {
+                sounds.play("heavy");
+            }
+            params.obj.userData.mag_vel0 = mag_vel;
+        },
+        shot: async function (target_p) {
+            const source_p = Canvas3D.get_camera_pos();
+            const v = source_p.map((e, i) => target_p[i] - e);
+            this._shots.push(await Canvas3D.createModelWithPhysics({
+                // view: { type: "sphere", r: 6, color: 0x828282 },
+                view: { type: "box", sz: [32, 28, 16], color: 0x828282 },
+                mass: 10, p: source_p, v,
+                userData: { created_ms: performance.now() },
+                update: (params) => this._shot_phys_update(params),
+            }));
+            ground_mgr.start_wall_height_animation(0);
+        },
+        clear_all_shots: function () {
+            this._shots.forEach(e => {
+                Canvas3D.deleteModelWithPhysics(e);
+            });
+            this._shots.length = 0;
+        },
+        clear_expired_shots: function () {
+            const now = performance.now();
+            const expired = (shot, now) => shot.userData.created_ms + 3000 < now;
+            this._shots.filter(e => expired(e, now)).forEach(e =>
+                Canvas3D.deleteModelWithPhysics(e));
+            this._shots = this._shots.filter(e => !expired(e, now));
+        },
+        // ショットしてステージ上に残るオブジェクトの数
+        shots_num: function () {
+            return this._shots.length;
+        },
+    }
+
+    // パンで次のオブジェクトを前後左右に移動して、手を放して落とす。
+    const handlers = {
+        panstart: function (ev) {
+            this._center0 = { ...ev.center };
+        },
+        panmove: function (ev) {
+            if (next_obj !== undefined) {
+                // console.log("next_obj",next_obj);
+                move_next_obj(next_obj, {
+                    x: next_obj.obj.userData.p0[0] + ev.center.x - this._center0.x/*ev.center.x*/,
+                    z: ev.center.y - this._center0.y
+                });
+            }
+        },
+        panend: function (ev) {
+            if (game?.is_playing() && next_obj !== undefined) {
+                drop_next_obj(next_obj);
+                next_obj = undefined;
+                setTimeout(async () => {
+                    if (game?.is_playing()) {
+                        game.add_score(1);
+                        next_obj = await create_next_obj();
+                    }
+                }, 1000);
+            }
+        },
+        tap: function (ev) {
+            // console.log("hammer tap", ev);
+            if (ev.target === canvas3d_elem && game.is_playing() === false) {
+                shooter.shot([ev.center.x, ev.center.y - 500, 0]);
+            }
+        },
+    };
+    const hammer = new Hammer(document.body);
+    hammer.get("pan").set({ direction: Hammer.DIRECTION_ALL });
+    Object.keys(handlers).forEach(e => hammer.on(e, handlers[e].bind(handlers)));
+
+    // setTimeout(() => {
+    // console.log("fired");
+    // document.getElementById("canvas3d").dispatchEvent(
+    // new PointerEvent("pointerdown", {
+    // bubbles: true,
+    // cancelable: true,
+    // pointerId: 1,
+    // pointerType: "touch",
+    // clientX: 100,
+    // clinetY: 100,
+    // })
+    // )
+    // document.getElementById("canvas3d").dispatchEvent(
+    // new PointerEvent("pointerup", {
+    // bubbles: true,
+    // cancelable: true,
+    // pointerId: 1,
+    // pointerType: "touch",
+    // clientX: 100,
+    // clinetY: 100,
+    // })
+    // )
+    // }, 5000);
+
+    // 視点変更のテスト
+    const camera_move = ({ x, y, dx, dy, ax, ay, axyz, dax, day }) => {
+        // console.log(x, y, dx, dy, ax, ay, axyz, dax, day);
+        x !== undefined && Canvas3D.set_camera_pos({ p: [x, 0, 0] });
+        y !== undefined && Canvas3D.set_camera_pos({ p: [0, y, 0] });
+        dx !== undefined && Canvas3D.set_camera_pos({ dp: [dx, 0, 0] });
+        dy !== undefined && Canvas3D.set_camera_pos({ dp: [0, dy, 0] });
+        ax !== undefined && Canvas3D.rotate_camera_from_axis([1, 0, 0], { a: ax });
+        ay !== undefined && Canvas3D.rotate_camera_from_axis([0, 1, 0], { a: ay });
+        dax !== undefined && Canvas3D.rotate_camera_from_axis([1, 0, 0], { da: dax });
+        day !== undefined && Canvas3D.rotate_camera_from_axis([0, 1, 0], { da: day });
+        axyz !== undefined && Canvas3D.rotate_camera_from_euler(axyz);
+    };
+    document.body.addEventListener("keydown", async e => {
+        if (e.key === "q") {
+            camera_move({ dy: 10 });
+        } else if (e.key === "e") {
+            camera_move({ dy: -10 });
+        } else if (e.key === "w") {
+            camera_move({ dax: -Math.PI / 180 });
+        } else if (e.key === "s") {
+            camera_move({ dax: Math.PI / 180 });
+        } else if (e.key === "a") {
+            camera_move({ day: Math.PI / 180 });
+        } else if (e.key === "d") {
+            camera_move({ day: -Math.PI / 180 });
+        } else if (e.key === "z") {
+            camera_move({ axyz: [10 * Math.PI / 180, 10 * Math.PI / 180, 0] });
+        } else if (e.key === "c") {
+            created_rigidbodies[0].userData.set_pos({ dp: [-1, 0, 0], r: [[1, 0, 0], 30 * Math.PI / 180] });
+        } else if (e.key === "x") {
+
+            //
+            // convexhullのコリジョンをテスト
+            // 
+            const p = [canvas3d_elem.width / 2, canvas3d_elem.height, 0];
+
+            // const view_shape = await Canvas3D._load_model("./tried/convexhull_collider_cell_fracture/pyramid.json");
+            const view_shape = await Canvas3D._load_model("./tried/convexhull_collider_cell_fracture/nuis_broken1.json");
+
+            const mass = 1;
+            view_shape.children.filter(e => e.isMesh).forEach((mesh, i) => {
+                mesh.position.set(...mesh.position.toArray().map((e, i) => e + p[i] * Canvas3D._params.scale))
+                Canvas3D._d3.scene.add(mesh);
+
+                const collision_shape = new Ammo.btConvexHullShape();
+                const positions = mesh.geometry.getAttribute("position").array;
+                for (let i in [...Array(Math.trunc(positions.length / 3))]) {
+                    collision_shape.addPoint(new Ammo.btVector3(...positions.slice(i * 3, (i + 1) * 3)));
+                }
+                collision_shape.setMargin(Canvas3D._params.collider_margin);
+                const transform = new Ammo.btTransform();
+                transform.setIdentity();
+                transform.setOrigin(new Ammo.btVector3(...mesh.position.toArray()));
+                // transform.setRotation(new Ammo.btQuaternion(r.x, r.y, r.z, r.w));
+                const motionState = new Ammo.btDefaultMotionState(transform);
+
+                const localInertia = new Ammo.btVector3(0, 0, 0);
+                collision_shape.calculateLocalInertia(mass, localInertia);
+
+                const rbInfo = new Ammo.btRigidBodyConstructionInfo(mass, motionState, collision_shape, localInertia);
+                const obj = new Ammo.btRigidBody(rbInfo);
+                Canvas3D._d3.rigidBodies.push(obj);
+                Canvas3D._d3.physicsWorld.addRigidBody(obj);
+                obj.userData = {
+                    objThree: mesh,
+                }
+            });
+            //
+            // convexhullのコリジョンをテスト(ここまで)
+            // 
+        }
+    });
+
+    // three.jsのカメラ移動
+    const threejs_camera = {
+        none: () => {
+            modules._camera.uninit();
+            modules._acc.uninit();
+        },
+        acc: async (start) => {
+            threejs_camera.none();
+            await modules._values.init();
+            await modules._acc.init(modules._values);
+            start !== undefined && await modules._acc.execute_start(camera_move, false);
+        },
+        face: async () => {
+            threejs_camera.none();
+            await modules._values.init();
+            await modules._camera.init({ values: modules._values, log });
+        },
+    }
+    const default_threejs_camera = html_params.threejs_camera ?? params.defaults.threejs_camera;
+    await threejs_camera[default_threejs_camera]?.();
+    const threejs_camera_elem = document.getElementById("threejs_camera");
+    threejs_camera_elem.selectedIndex = Math.max(0,
+        Array.from(threejs_camera_elem.options).map(e => e.value).findIndex(e => e === default_threejs_camera));
+    threejs_camera_elem.addEventListener("change", async e => {
+        await threejs_camera[e.target.value]?.(true);
+    });
+
+    // ボールのタイプ
+    const default_ball_type = html_params.ball_type ?? params.defaults.ball_type;
+    const ball_type_elem = document.getElementById("ball_type");
+    ball_type_elem.selectedIndex = Math.max(0,
+        Array.from(ball_type_elem.options).map(e => e.value).findIndex(e => e === default_ball_type));
+    ball_type_elem.addEventListener("change", async e => {
+        await game.replay();
+    });
+
+    // プレイヤのペア（対戦 or 協力）
+    const make_pair = {
+        standalone: async () => {
+            console.log("standalone");
+            host.uninit();
+            guest.uninit();
+        },
+        host: async () => {
+            console.log("host")
+            guest.uninit();
+            await host.init();
+        },
+        guest: async () => {
+            console.log("guest");
+            host.uninit();
+            guest.init({ Canvas3D, created_rigidbodies, create_obj });
+        },
+    }
+    document.getElementById("make_pair").addEventListener("change", async e => {
+        // alert("対戦(または協力プレイ)は、まだでぇーす。");
+        await make_pair[e.target.value]?.();
+    });
+
+    // メイン関数
+    const main = async () => {
+        await modules._acc.execute_start(camera_move, true);
+
+        // enchant.jsはwindow.Eventのネイティブコードを独自のもので上書きしている。
+        // とりあえずバックアップを取って、initの後で元に戻す。音関係を使っている限りは
+        // 今のところ問題ない。 2024.1.24
+        const bk = window.Event;
+        await sounds.init([
+            { id: "koka", file: "./suika_assets/sounds/sound_koka.mp3" },
+            { id: "papa", file: "./suika_assets/sounds/sound_papa.mp3", volume: 0.3 },
+            { id: "heavy", file: "./suika_assets/sounds/sound_heavy.mp3" },
+        ]);
+        window.Event = bk;
+
+        await game.replay();
+        if (html_params.type === "viewer") {
+            viewer.reset_clients();
+        }
+    };
+
+    // collision時のアニメーションテスト
+    import { collision_animation } from "./libs/collision_animation.js";
+
+    // スクリーンを表示してユーザクリックでゲームをスタートする。
+    // iphoneの音声再生問題の解消のため。
+    import { screen } from "./libs/screen.js";
+    screen.show(document.getElementById("screen"), main);
+
+    // viewer (クライアントからボールを落とすときのステージになるもの)
+    import { viewer } from "./suika_assets/jsm/suika_viewer.js";
+    if (html_params.type === "viewer") {
+        document.getElementById("contents").style.backgroundColor = "rgba(200,200,200,0.2)";
+        game._viewer = { create_next_obj, delete_next_obj, drop_next_obj, move_next_obj };
+        viewer.init(game);
+    }
+
+    // host (対戦または協力プレイのホスト側)
+    import { host } from "./libs/host.js";
+    // guest (対戦または協力プレイのゲスト側)
+    import { guest } from "./libs/guest.js";
+
+    // marker_receiverのテスト、デスクトップでhttpdを起動してsuika.htmlを開く必要がある。
+    // import { marker_receiver } from "../ActiveCamera/tried/screen_painter/marker_receiver.mjs";
+    // marker_receiver.init({
+    //     canvas_elem: canvas3d_elem,
+    // });
+
+    // render関数
+    let prev_tm = performance.now();
+    let frame_counter = 0;
+    const render = async (tm) => {
+        const dt = tm - prev_tm;
+
+        // three.jsカメラの顔の位置による移動
+        await modules._camera.execute(camera_move);
+
+        // 物理空間の更新と描画、guestの場合は物理空間の更新処理は行わない。
+        Canvas3D.render(guest._inited === false);
+        host.send(created_rigidbodies);
+
+        // collision animation
+        created_rigidbodies.push(...(await collision_animation.update(dt)));
+
+        // wallの高さが変わるアニメーション、ground_mgr.start_wall_height_animationでアニメーションがスタートする。
+        ground_mgr.wall_height_animation_update();
+
+        // shotが時間で消える
+        shooter.clear_expired_shots();
+
+        // shotで掃除してすべてのボールがなくなったら、リプレイ開始とする。
+        if (screen.is_screen_visible() === false && game.is_playing() === false &&
+            created_rigidbodies.length === 0 && shooter.shots_num() === 0) {
+            game.replay();
+        }
+
+        stats.update();
+        stats.customFpsPanel.update(1000.0 / dt, init_stats_max_fps);
+
+        // marker_receiver.render();
+
+        requestAnimationFrame(render);
+        prev_tm = tm;
+        frame_counter += 1;
+    };
+    requestAnimationFrame(render);
+
+</script>
+
+</html>

@@ -1,0 +1,862 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+    <title>縄文土器の統合</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, user-scalable=no, minimum-scale=1.0, maximum-scale=1.0">
+    <style>
+        /* three.js examples/main.cssからの抜粋 */
+        body {
+            margin: 0;
+            /* background-color: #000000;
+            color: #fff; 
+            font-family: Monospace;
+            font-size: 13px;
+            line-height: 24px;*/
+            overscroll-behavior: none;
+
+            overflow-x: hidden;
+        }
+
+        #header {
+            width: 100%;
+            height: 20px;
+
+            /* display: flex;
+            justify-content: space-between;
+            align-items: center; */
+        }
+
+        #header>* {
+            margin: 0px 10px;
+        }
+
+
+        #canvas_container {
+            position: relative;
+
+            width: 100%;
+            /* 横スクロールを有効にする */
+            overflow-x: auto;
+            /* 要素内のテキストが折り返されないようにする */
+            white-space: nowrap;
+
+            background-color: rgb(241, 241, 245);
+        }
+
+        @media screen and (max-width: 600px) {
+            #canvas_container {
+                padding: 0px 0px 30px 0px;
+            }
+        }
+
+        #controller {
+            display: flex;
+            justify-content: center;
+            margin: 20px;
+        }
+
+        .btn_h1 {
+            width: 160px;
+            height: 100px;
+        }
+
+        .btn_h2 {
+            width: 80px;
+            height: 60px;
+        }
+
+        @media screen and (max-width: 600px) {
+            .btn_h2 {
+                width: 40px;
+                height: 30px;
+            }
+        }
+
+        .controller_contents {
+            margin: auto;
+        }
+
+        #output_panel {
+            display: flex;
+            justify-content: center;
+            width: 100%;
+        }
+
+        #integrate_btn {
+            display: none;
+        }
+
+        @media screen and (max-width: 600px) {
+            .pc_only {
+                display: none;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div id="contents">
+        <div id="header"> </div>
+        <div id="canvas_container"></div>
+        <div id="controller">
+            <div class="controller_contents">
+                <button id="integrate_btn" class="btn_h1">統合</button>
+                <span class="pc_only">2つの土器を選択すると結合します。</span>
+            </div>
+            <div class="download_panel">
+                <span id="download_console"></span>
+                <button id="download_btn" class="btn_h2 pc_only">ダウンロード</button>
+            </div>
+            <div class="controller_contents">
+                <span class="">選択オブジェクトのビン表示 <span id="paint_bin_selected"></span></span>
+                <button id="paint_bin_up_btn" class="btn_h2 paint_bin_btn">↑</button>
+                <button id="paint_bin_down_btn" class="btn_h2 paint_bin_btn">↓</button>
+            </div>
+        </div>
+        <div id="output_panel">
+            <canvas id="output_canvas"></canvas>
+        </div>
+        <div id="console"></div>
+        <div id="footer"></div>
+    </div>
+</body>
+
+<script async src="https://ga.jspm.io/npm:es-module-shims@1.8.3/dist/es-module-shims.js"></script>
+<script type="importmap">
+    {
+        "imports": {
+            "three": "./libs/three.js-master.r176/build/three.module.js",
+            "three/addons/": "./libs/three.js-master.r176/examples/jsm/"
+        }
+    }
+</script>
+
+<script type="module">
+    [Array, "a2e"].reduce((a, e) => {
+        a.prototype[e] = function () { return this.reduce((e, f) => { f(e); return e; }); };
+        Object.defineProperty(a.prototype, e, { enumerable: false });
+    })
+
+    import * as THREE from 'three';
+
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+
+    const params = {
+        threejs_scale: 0.003,
+        gltf_path: "./3d_models/joumon/",
+        gltf_filenames: [
+            "rm0331_8860.glb",
+            "rm0455_5846.glb",
+            "rm0693_6354.glb",
+            "rm0698_1846.glb",
+            "rm0750_2572.glb",
+            "rm0956_6738.glb",
+            "rm1408_7694.glb",
+            "rm1410_2240.glb",
+        ],
+
+        bin_count: 8,
+        bin_axis: 1,
+
+        // 外向きの法線を抽出するとき、分割で沿う軸(bin_axis)との角度が以下の数値以下の法線は、
+        // 底辺または蓋の部分なので、外向き法線から除外する。
+        max_rad_bin_axis_for_outer_nomal: 20 * Math.PI / 180,
+
+        canvas_aspect: 1.272,
+        lower_upper_colors: [0xFCF16E, 0x5FE7F7],
+    };
+
+    const init_threejs = (ref_rect_elem, canvas_id, dom_styles) => {
+        // const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.25, 20);
+        const rect = ref_rect_elem.getBoundingClientRect();
+        const camera = new THREE.PerspectiveCamera(45, rect.width / rect.height, 0.25, 20);
+        camera.position.set(0, 0, 2.0);
+        camera.lookAt(0, 0, 0);
+        const scene = new THREE.Scene();
+        scene.add(new THREE.AmbientLight(0xffffff, 1.0));
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setPixelRatio(window.devicePixelRatio);
+        renderer.setSize(rect.width, rect.height);
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1;
+
+        renderer.setClearColor(0xffffff, 1);
+
+        // 親要素がabsolute or relativeの場合は、absoluteで設定するthree.jsのcanvasは、
+        // ウィンドウの左上ではなく親要素が基準となる。
+        const parent_style_position = window.getComputedStyle(ref_rect_elem.parentNode).getPropertyValue("position");
+        const parent_rect = (parent_style_position === "absolute" || parent_style_position === "relative") ?
+            ref_rect_elem.parentNode.getBoundingClientRect() : { top: 0, left: 0 };
+
+        renderer.domElement.style.position = "absolute";
+        renderer.domElement.style.top = `${rect.top - parent_rect.top}px`;
+        renderer.domElement.style.left = `${rect.left - parent_rect.left}px`;
+        [...Object.keys(dom_styles ?? {})].forEach(k => {
+            renderer.domElement.style[k] = dom_styles[k];
+        });
+
+        renderer.domElement.id = canvas_id;
+        ref_rect_elem.parentNode.appendChild(renderer.domElement);
+
+        // const onWindowResize = () => {
+        //     camera.aspect = window.innerWidth / window.innerHeight;
+        //     camera.updateProjectionMatrix();
+        //     renderer.setSize(window.innerWidth, window.innerHeight);
+        //     render();
+        // }
+        const render = () => {
+            renderer.render(scene, camera);
+        }
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.addEventListener('change', render);
+        controls.minDistance = 1;
+        controls.maxDistance = 10;
+        controls.target.set(0, 0, -0.2);
+        controls.update();
+        // window.addEventListener('resize', onWindowResize);
+        return { camera, scene, render, controls };
+    }
+
+    const create_from_gltf = async function (GLTFLoader, path, gltf_filename, p, scale) {
+        const obj = await new Promise((resolve, reject) => {
+            (new GLTFLoader()).setPath(path).load(gltf_filename, (obj) => {
+                resolve(obj.scene);
+            });
+        });
+        obj.position.set(...p);
+        obj.scale.set(scale, scale, scale);
+        return obj;
+    };
+
+    const binning = (options = {}) => {
+        const { obj, p, scale, bin_axis, bin_count, only_outer = true } = options;
+        // 頂点の識別子(id)
+        const indces = obj.children[0].geometry.index.array;
+        // 頂点の座標、[id0_x,id0_y,id0_z,id1_x,....]
+        const position = obj.children[0].geometry.attributes.position.array;
+        // 頂点のuv、[id0_x,id0_y,id1_x,....]
+        const uv = obj.children[0].geometry.attributes.uv.array;
+
+        const { total, mx, mi } = position.reduce(({ total, mx, mi }, pi, i) => {
+            const ii = i % 3;
+            total[ii] += pi;
+            mx[ii] = mx[ii] === undefined ? pi : Math.max(mx[ii], pi);
+            mi[ii] = mi[ii] === undefined ? pi : Math.min(mi[ii], pi);
+            return { total, mx, mi };
+        }, ({ total: [0, 0, 0], mx: [undefined, undefined, undefined], mi: [undefined, undefined, undefined] }));
+        const center_mass = new THREE.Vector3(...total.map(e => e * 3 / position.length));
+
+        // boundaryの描画
+        const boundary_lines = new THREE.LineSegments(
+            new THREE.WireframeGeometry(new THREE.BoxGeometry(...mx.map((e, i) => e - mi[i]))));
+        boundary_lines.material.depthTest = false;
+        boundary_lines.material.opacity = 0.25;
+        boundary_lines.material.transparent = false;
+        // console.log(`y軸の最大値 ${mx[1]}, 最小値 ${mi[1]}`);
+
+        // bins y軸固定
+        const bins = [...Array(bin_count)].map((_, i, a) => ({
+            // min: (mx[bin_axis] - mi[bin_axis]) * i / a.length + mi[bin_axis],
+            face_indces: [],
+            face_normals: [],
+            face_centers: [],
+            triangles: [],
+            uv: [],
+            face_center_mass: undefined, // [x,y,z]の座標値
+            face_bbox_ave: undefined, // face_center_massからの各face_centerの平均距離 [lx,ly,lz]
+        }));
+
+        const is_outer = ({ center, normal, bin_axis, max_rad_bin_axis_for_outer_nomal, center_mass }) => {
+            const bin_axis_vector = new THREE.Vector3(...[...Array(3).keys()].map(e => e === bin_axis ? 1 : 0));
+            const center_mass1 = center_mass.clone().setY(center.y);
+            return max_rad_bin_axis_for_outer_nomal < Math.PI / 2 - Math.abs(normal.angleTo(bin_axis_vector) - Math.PI / 2) &&
+                normal.angleTo(center_mass1.sub(center)) > (Math.PI / 2);
+        };
+
+        [...Array(indces.length / 3).keys()].forEach(i => {
+            const idx = indces.slice(i * 3, (i + 1) * 3);
+            const tri = new THREE.Triangle();
+            tri.setFromAttributeAndIndices(obj.children[0].geometry.attributes.position, ...idx);
+            const [normal, center] = [new THREE.Vector3(), new THREE.Vector3()];
+            tri.getNormal(normal);
+            tri.getMidpoint(center);
+            if (only_outer === false || is_outer({ center, normal, bin_axis, max_rad_bin_axis_for_outer_nomal: params.max_rad_bin_axis_for_outer_nomal, center_mass })) {
+                // 所属するbinのセット
+                const b_index = Math.trunc((center.toArray()[bin_axis] - mi[bin_axis]) * bin_count / (mx[bin_axis] - mi[bin_axis]));
+                bins[b_index].face_indces.push(...idx);
+                bins[b_index].face_normals.push(...normal.toArray());
+                bins[b_index].face_centers.push(...center.toArray());
+                bins[b_index].triangles.push(tri);
+                bins[b_index].uv.push(...[...idx].map(e => [uv[e * 2], uv[e * 2 + 1]]).flat());
+            }
+        });
+
+        bins.forEach(bin => {
+            bin.face_center_mass = bin.face_centers.
+                reduce((a, e, i) => { a[i % 3] += e; return a; }, [0, 0, 0]).
+                map(e => 3 * e / bin.face_centers.length);
+            bin.face_bbox_ave = bin.face_centers.
+                reduce((a, e, i) => { a[i % 3] += Math.abs(e - bin.face_center_mass[i % 3]); return a; }, [0, 0, 0]).
+                map(e => 3 * e / bin.face_centers.length);
+        });
+
+        return { bins, boundary_lines, center_mass, mx, mi, };
+    }
+
+
+    // visibility_func(normals:Array)で表示するtriangleを決定する。
+    const paint_triangles = (visibility_func) => {
+        const vertices = [];
+        bins.forEach((bin) => {
+            for (let i = 0; i < bin.face_indces.length / 3; i += 1) {
+                const normal = bin.face_normals.slice(i * 3, (i + 1) * 3);
+                if (visibility_func(normal) > 0) {
+                    const tri = bin.triangles[i];
+                    vertices.push(...["a", "b", "c"].reduce((a, e) => { a.push(...tri[e].toArray()); return a; }, []));
+                }
+            }
+        });
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(vertices), 3));
+        const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: 0xff0000 }));
+        mesh.scale.set(params.threejs_scale, params.threejs_scale, params.threejs_scale);
+        scene.add(mesh);
+    }
+
+    const bin2mesh = ({ THREE, scale, bins, color, opacity, material }) => {
+        const vertices = [];
+        bins.forEach(bin => {
+            for (let i = 0; i < bin.face_indces.length / 3; i += 1) {
+                const tri = bin.triangles[i];
+                vertices.push(...["a", "b", "c"].reduce((a, e) => { a.push(...tri[e].toArray()); return a; }, []));
+            }
+        });
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(vertices), 3));
+        if (material === undefined) {
+            material = new THREE.MeshBasicMaterial(
+                Object.fromEntries(Object.entries({ color, opacity, transparent: true, side: THREE.DoubleSide }).filter(([k, v]) => v !== undefined)));
+        } else {
+            geometry.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(bins.map(bin => bin.uv).flat()), 2));
+        }
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.scale.set(scale, scale, scale);
+        return mesh;
+    };
+
+    // binに分けた各パートをオブジェクト内でハイライトする。
+    const create_paint_bin_mgr = (options) => {
+        return {
+            _bin_mesh: undefined,
+            _bin_cur_index: -1,
+            _params: options,
+            paint: function () {
+                const { THREE, scene, render, scale, bins, bin2mesh, disp_desc } = this._params;
+
+                // 各ビンの色を付けた土器を表示する場合、removeをコメントアウトして前に描画した色を残す。
+                scene.remove(this._bin_mesh);
+                this._bin_mesh = bin2mesh({
+                    THREE, scale, bins: [bins[this._bin_cur_index]],
+                    color: ['#e41a1c', '#377eb8', '#4daf4a', '#984ea3', '#ff7f00', '#ffff33', '#a65628', '#f781bf'][this._bin_cur_index]
+                });
+                scene.add(this._bin_mesh);
+                render();
+                disp_desc(this._bin_cur_index);
+                return { bin: bins[this._bin_cur_index], bin_cur_index: this._bin_cur_index };
+            },
+            next: function ({ increment = true }) {
+                this._bin_cur_index = (this._bin_cur_index + this._params.bins.length + (increment ? 1 : -1)) %
+                    this._params.bins.length;
+            },
+            clear: function () {
+                const { scene, render, disp_desc } = this._params;
+                disp_desc();
+                scene.remove(this._bin_mesh);
+                render();
+            },
+        };
+    }
+
+    // [xi,yi,zi,x(i+1),y(i+1),z(i+1),...]形式の３次元ベクトルの集合を平均する。
+    const ave = (v) => {
+        return v.reduce((a, e, i) => { a[i % 3] += e; return a; }, [0, 0, 0])
+            .map(e => e * 3 / v.length);
+    }
+    // [x0,y0,z0]+[x1,y1,z1] = [x0+x1,y0+y1,z0+z1]を計算する。
+    const plus = (v0, v1) => {
+        return v0.map((e, i) => e + v1[i]);
+    }
+
+    // binの統計情報
+    const bin_statistics = (bin) => {
+        return {
+            _cache: {},
+            normal_ave: function () {
+                return this._cache.normal_ave ??
+                    (this._cache.normal_ave = ave(bin.face_normals));
+            },
+            normal_var: function () {
+                const normal_ave = this.normal_ave();
+                return this._cache.normal_var ??
+                    (this._cache.normal_var = bin.face_normals
+                        .reduce((a, e, i) => { a[i % 3] += Math.pow(e - normal_ave[i % 3], 2); return a; }, [0, 0, 0])
+                        .map((e) => e * e / bin.face_normals.length));
+            },
+            face_count: bin.face_centers.length / 3,
+        };
+    };
+    const edge_bins_statistics = (edge_bins) => {
+        return {
+            _cache: {},
+            ave_delta: function () {
+                return this._cache.ave_delta ??
+                    (this._cache.ave_delta =
+                        edge_bins.reduce((e0, e1) => plus(ave(e0.face_normals), ave(e1.face_normals))).map(e => Math.abs(e)));
+            },
+        }
+    }
+
+    // 分割のテスト
+    const separate_bins = ({ bins, bin_axis, gltf_filename }) => {
+        const bin_attrs = Object.keys(bins[0]);
+        const bin_null = bin_attrs.reduce((a, e) => ({ ...a, [[e]]: [] }), {});
+
+        // 分割の結果を保存する
+        const separated_results = {
+            e_value: undefined,
+            min_b_indces: undefined,
+            foundation_data: {
+                bin_stats: {},
+                edge_bins_stats: {},
+            }
+        };
+
+        // すべての分岐箇所で2つになったbinsのstatisticsを求める。
+        [...Array(bins.length).keys()].slice(1).forEach(b_index => {
+            const integrated_bin0 = bins.slice(0, b_index).reduce((b, bi) => {
+                bin_attrs.forEach(attr => b[attr] = b[attr].concat(bi[attr]));
+                return b;
+            }, { ...bin_null });
+            const integrated_bin1 = bins.slice(b_index).reduce((b, bi) => {
+                bin_attrs.forEach(attr => b[attr] = b[attr].concat(bi[attr]));
+                return b;
+            }, { ...bin_null });
+
+
+            const stats = [];
+            [integrated_bin0, integrated_bin1].forEach(integrated_bin => {
+                const stat = bin_statistics(integrated_bin);
+                stats.push(stat);
+            });
+            separated_results.foundation_data.bin_stats[b_index] = stats;
+            separated_results.foundation_data.edge_bins_stats[b_index] = edge_bins_statistics([bins[b_index - 1], bins[b_index]]);
+        });
+
+        // いくつかの基準で分岐位置を決定
+        [...Array(bins.length).keys()].slice(1).forEach(b_index => {
+
+            const stats = separated_results.foundation_data.bin_stats[b_index];
+
+            // 3種類の分割ポイントの評価計算
+
+            // 1. faceの数を掛けた分散の合計の最小値
+            // const e_value = stats.reduce((a, e) => a + e.face_count * e.normal_var()[bin_axis], 0);
+
+            // 2. 上部下部のそれぞれについて、1つ前の分岐点で分岐したときの分散と、1つ後の分岐点の分散との差分を足し合わせたものの最大値
+            // const e_value = (b_index === 1 || b_index === bins.length - 1) ? 0 : stats.reduce((a, stat, lowup) =>
+            //     a
+            //     + Math.abs(separated_results.foundation_data.bin_stats[b_index - 1][lowup].normal_var()[bin_axis] - stat.normal_var()[bin_axis])
+            //     + Math.abs(separated_results.foundation_data.bin_stats[b_index + 1][lowup].normal_var()[bin_axis] - stat.normal_var()[bin_axis])
+            //     , 0);
+
+            // 3. 分散をfaceの数を考慮せず2つの分かれたパートごとに足し合わせたものの最大値
+            const e_value = stats.reduce((a, e) => a + e.normal_var()[bin_axis], 0);
+
+            if (separated_results.e_value === undefined || separated_results.e_value < e_value) {
+
+                separated_results.e_value = e_value;
+                separated_results.min_b_indces = [0, b_index];
+            }
+        });
+        return separated_results;
+    }
+
+    const create_thumbnails = async (container_elem, gltf_filenames) => {
+        const data_mgr = {};
+
+        // 現在は土器１つに対してThree.jsのcanvasを1つ作成している。
+        // しかしsmartphoneでは、rog phoneの場合は、同時に作れるcanvasは8に制限されている。
+        // この問題を回避するには、1つのcanvasでそれぞれ異なる描画をする必要がある。
+        // 参考: https://threejs.org/examples/webgl_multiple_elements.html
+        // この変更は面倒なため、現在は、スマートフォンの場合、7個を上限として土器を表示する。
+        // 8ではなく7を上限とする理由は、2つの土器を結合した結果を表示するために1つのcanvasを必要とするからである。
+
+        await Promise.all(gltf_filenames.map(gltf_filename => (async (gltf_filename) => {
+
+            const container_style = window.getComputedStyle(container_elem);
+            const container_rect = container_elem.getBoundingClientRect();
+            const container_margin_lt = ["margin-left", "margin-top"].map(e => parseInt(container_style[e]));
+            const canvas_elem = [
+                document.createElement("canvas"),
+                e => e.id = `canvas_${gltf_filename}`,
+                e => e.width = Math.max(100,
+                    Math.trunc((container_rect.width - 2 * container_margin_lt[0]) / params.gltf_filenames.length)),
+                e => e.height = e.width * params.canvas_aspect,
+                e => e.style.display = "inline-block",
+                e => e.style.position = "relative",
+                e => e.style.zIndex = 200,
+                e => e.style.pointerEvents = "none",
+            ].a2e();
+            container_elem.appendChild(canvas_elem);
+            const { camera, scene, render, controls } = init_threejs(canvas_elem, gltf_filename, { display: "inline-block" });
+
+            const gltf_obj = await create_from_gltf(GLTFLoader, params.gltf_path, gltf_filename,
+                [0, 0, 0], params.threejs_scale);
+            scene.add(gltf_obj);
+
+            const { bins, boundary_lines, center_mass, mx, mi, } = binning({ obj: gltf_obj, bin_axis: params.bin_axis, bin_count: params.bin_count });
+            const center_mass_scaled = center_mass.toArray().map(e => e * params.threejs_scale);
+
+            boundary_lines.position.set(...mx.map((e, i) => params.threejs_scale * ((e - mi[i]) / 2 + mi[i])));
+            boundary_lines.scale.set(params.threejs_scale, params.threejs_scale, params.threejs_scale);
+            // scene.add(boundary_lines);
+
+            camera.position.set(center_mass_scaled[0], center_mass_scaled[1], center_mass_scaled[2] + 2.0);
+            camera.lookAt(...center_mass_scaled);
+            controls.target.set(...center_mass_scaled);
+
+            const separated_results = separate_bins({ bins, bin_axis: params.bin_axis, gltf_filename });
+            const separated_meshes = [...Array(separated_results.min_b_indces.length).keys()].map(i => {
+                const separated_bins = bins.slice(separated_results.min_b_indces[i], separated_results.min_b_indces[i + 1]);
+                const mesh = bin2mesh({ THREE, scale: params.threejs_scale, bins: separated_bins, color: params.lower_upper_colors[i], opacity: 0.4 });
+                return mesh;
+            });
+            render();
+
+            data_mgr[gltf_filename] = ({
+                annotation: {
+                    canvas_elem: canvas_elem,
+                    ctx: canvas_elem.getContext("2d", { willReadFrequently: true }),
+                    default_paint: function () {
+                        // この関数を引数として単独で使用するため、thisはここでは使えない。
+                        data_mgr[gltf_filename].annotation.ctx.font = "bold 14px sans-serif";
+                        data_mgr[gltf_filename].annotation.ctx.fillText(gltf_filename, 20, canvas_elem.height - 20);
+                    },
+                    paint_separated_meshes: function () {
+                        data_mgr[gltf_filename].annotation.clear_separated_mesh();
+                        separated_meshes.forEach(mesh => {
+                            data_mgr[gltf_filename].threejs_modules.scene.add(mesh);
+                        })
+                        data_mgr[gltf_filename].threejs_modules.render();
+                    },
+                    clear_separated_mesh: function () {
+                        data_mgr[gltf_filename].annotation.separated_meshes.forEach(mesh =>
+                            data_mgr[gltf_filename].threejs_modules.scene.remove(mesh));
+                        data_mgr[gltf_filename].threejs_modules.render();
+                    },
+                    separated_meshes,
+                },
+                threejs_modules: { camera, scene, render, controls, obj: gltf_obj },
+                center_mass,
+                separated_results,
+                bins,
+                bin_axis: params.bin_axis,
+            });
+            data_mgr[gltf_filename].annotation.default_paint();
+
+            // サムネイル表示時に分岐結果を表示する。
+            // data_mgr[gltf_filename].annotation.paint_separated_meshes();
+        })(gltf_filename)));
+        return data_mgr;
+    }
+
+    const reset_canvas_background = (canvas_elem, default_paint) => {
+        const rect = canvas_elem.getBoundingClientRect();
+        const ctx = canvas_elem.getContext("2d", { willReadFrequently: true });
+        const bk_color = window.getComputedStyle(canvas_elem).backgroundColor
+            .match(/rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)/).map((e, i) => i === 4 ? parseFloat(e) : parseInt(e))
+            .slice(1);
+        const imageData = ctx.createImageData(canvas_elem.width, canvas_elem.height);
+        [...Array(imageData.data.length).keys()].forEach(i => {
+            imageData.data[i % 4] = bk_color[i % 4];
+        });
+        ctx.putImageData(imageData, 0, 0);
+        default_paint();
+    }
+
+    const integrate_bins = ({ multi_bins_upper, multi_bins_lower, bin_axis }) => {
+        const edge_bins = [multi_bins_upper[0], multi_bins_lower[multi_bins_lower.length - 1]];
+        const [integrated_centers, integrated_bboxes_ave] = edge_bins
+            .map(bin => [...bin.face_center_mass, ...bin.face_bbox_ave])
+            .reduce((ca0, ca1) => ca0.map((e, i) => (e + ca1[i]) / 2))
+            .reduce((a, e, i) => { a[Math.trunc(i / 3)].push(e); return a; }, [[], []]);
+
+        // bin_lower,bin_upperのそれぞれに適用するスケールの変更
+        const scalers = edge_bins
+            .map((bin) => [
+                integrated_bboxes_ave[0] / bin.face_bbox_ave[0],
+                1,
+                integrated_bboxes_ave[2] / bin.face_bbox_ave[2]
+            ]);
+
+        // bin_lower,bin_upperのそれぞれに適用する位置の移動
+        // エッジのビンのセンターをupper binsとlower binsで合わせる。
+        const transformers = edge_bins
+            .map((bin, bin_i) => bin.face_center_mass.map((ct, i) => (integrated_centers[i] - scalers[bin_i][i] * ct)));
+
+        // y軸だけ少しbinsを離す。
+        [...Array(transformers.length).keys()].forEach(i => {
+            const adjust_value = scalers[i][bin_axis] * edge_bins[i].face_bbox_ave[bin_axis] / 1;
+            transformers[i][bin_axis] += adjust_value * (i * 2 - 1);
+        });
+        return { multi_bins: [multi_bins_upper, multi_bins_lower], scalers, transformers, integrated_centers };
+    };
+
+    const selected_handler = ({ integrate_bins, selected_ids, integrated_meshes, data_mgr, output_canvas_modules }) => {
+        if (selected_ids.length !== 2) {
+            // alert("please select 2 objects !");
+            return;
+        }
+
+        integrated_meshes.meshes.forEach(mesh => output_canvas_modules.scene.remove(mesh));
+        integrated_meshes.meshes.length = 0;
+        integrated_meshes.gltf_filenames.length = 0;
+
+        const separated_results_lower = data_mgr[selected_ids[1]].separated_results;
+        const separated_results_upper = data_mgr[selected_ids[0]].separated_results;
+
+        const multi_bins_upper = data_mgr[selected_ids[0]].bins.slice(separated_results_upper.min_b_indces[1],
+            separated_results_upper.min_b_indces[2]);
+        const multi_bins_lower = data_mgr[selected_ids[1]].bins.slice(separated_results_lower.min_b_indces[0],
+            separated_results_lower.min_b_indces[1]);
+
+        const { multi_bins, scalers, transformers, integrated_centers } =
+            integrate_bins({ multi_bins_lower, multi_bins_upper, bin_axis: params.bin_axis });
+
+        multi_bins.forEach((bins, bins_i) => {
+            const mesh = bin2mesh({
+                THREE, scale: params.threejs_scale, bins,
+                /*color: 0x654321, opacity: 0.8*/
+                material: data_mgr[selected_ids[bins_i]].threejs_modules.obj.children[0].material
+            });
+            mesh.position.set(...transformers[bins_i].map(e => params.threejs_scale * e));
+            // console.log(mesh.scale);
+            mesh.scale.set(...mesh.scale.toArray().map((e, i) => e * scalers[bins_i][i]))
+            output_canvas_modules.scene.add(mesh);
+            integrated_meshes.meshes.push(mesh);
+            integrated_meshes.gltf_filenames.push(selected_ids[bins_i]);
+        })
+
+        const integrated_centers_scaled = integrated_centers.map(e => e * params.threejs_scale);
+        output_canvas_modules.camera.lookAt(...integrated_centers_scaled);
+        output_canvas_modules.controls.target.set(...integrated_centers_scaled);
+
+        output_canvas_modules.render();
+    }
+
+    const download_training_data = (filenames_separated_results, bin_axis) => {
+        const spe_str = ",";
+        let data_strings = ["min_b_index_of_upper_bins"
+            , "face_count_lower", "normal_ave_lower", "normal_var_lower"
+            , "face_count_upper", "normal_ave_upper", "normal_var_upper"
+            , "edge_bins_ave_delta"].join(spe_str)
+            + "\n";
+
+        filenames_separated_results.forEach(([filename, separated_results]) => {
+            // console.log("separated_results", separated_results)
+            data_strings += filename + "\n";
+            [...Object.keys(separated_results.foundation_data.bin_stats)].forEach(min_b_index_upper_bins => {
+                data_strings += min_b_index_upper_bins
+                    + spe_str
+                    + separated_results.foundation_data.bin_stats[min_b_index_upper_bins]
+                        .map(stat => ([stat.face_count, stat.normal_ave()[bin_axis], stat.normal_var()[bin_axis]]).join(spe_str))
+                        .join(spe_str)
+                    + spe_str
+                    + separated_results.foundation_data.edge_bins_stats[min_b_index_upper_bins].ave_delta()[bin_axis]
+                    + spe_str
+                    + "\n";
+            })
+            data_strings += "\n";
+        });
+        // console.log(data_strings);
+        download("training_data.txt", data_strings);
+    };
+
+    // 指定したファイル名として第二引数の文字列をダウンロードする。
+    const download = (filename, strings) => {
+        const url = URL.createObjectURL(new Blob([strings], { type: "text/plain" }));
+        const elem = [
+            document.createElement("a"),
+            e => e.href = url,
+            e => e.download = filename,
+        ].a2e();
+        document.body.appendChild(elem);
+        elem.click();
+        elem.parentNode.removeChild(elem);
+        URL.revokeObjectURL(url);
+
+    }
+
+    // ここからメイン関数的な所の開始 ------------------------------------
+    const main = async () => {
+        const is_pc = window.innerWidth > 600;
+
+        const container_elem = document.getElementById("canvas_container");
+        const data_mgr = await create_thumbnails(container_elem, params.gltf_filenames.slice(0, is_pc ? params.gltf_filenames.length : 7));
+
+        // 分割学習用のデータダウンロード
+        // download_training_data([...Object.keys(data_mgr)]
+        //     .map(gltf_filename => [gltf_filename, data_mgr[gltf_filename].separated_results]), params.bin_axis);
+        const selected_ids = [];
+        const integrated_meshes = { meshes: [], gltf_filenames: [] };
+
+        const output_canvas_elem = document.getElementById("output_canvas");
+
+        output_canvas_elem.height = (window.innerHeight - output_canvas_elem.offsetTop) - 80;
+        output_canvas_elem.width = output_canvas_elem.height / params.canvas_aspect;
+
+        const output_canvas_modules = init_threejs(output_canvas_elem, "output_canvas_3d");
+
+        container_elem.addEventListener("click", e => {
+
+            // パワポ作成のために選択した土器の分割した上部または下部のみを表示する。
+            if (false) {
+                const id = e.target.id;
+                const min_b_index_upper = data_mgr[id].separated_results.min_b_indces[1];
+                // const bin_multi_indces = [[0, min_b_index_upper - 1], [min_b_index_upper - 1, min_b_index_upper],];
+                const bin_multi_indces = [[min_b_index_upper, min_b_index_upper + 1], [min_b_index_upper + 1, data_mgr[id].bins.length],];
+                bin_multi_indces.forEach((bin_indces, bin_indces_i) => {
+                    const mesh = bin2mesh({
+                        THREE, scale: params.threejs_scale, color: [0x654321, 0x012345][1 - bin_indces_i], opacity: 0.8,
+                        bins: data_mgr[id].bins.slice(...bin_indces),
+                    });
+                    mesh.scale.set(params.threejs_scale, params.threejs_scale, params.threejs_scale)
+                    output_canvas_modules.scene.add(mesh);
+                });
+                output_canvas_modules.render();
+            }
+
+
+            if (e.target.id.startsWith("rm") === false || selected_ids[0] === e.target.id) {
+                return;
+            }
+            selected_ids.unshift(e.target.id);
+            const removed = selected_ids.splice(2, 1);
+            removed.forEach(id => {
+                reset_canvas_background(data_mgr[id].annotation.canvas_elem, data_mgr[id].annotation.default_paint);
+
+                data_mgr[id].annotation.clear_separated_mesh();
+            })
+            selected_ids.forEach((id, id_i) => {
+                reset_canvas_background(data_mgr[id].annotation.canvas_elem, data_mgr[id].annotation.default_paint);
+                const rect = data_mgr[id].annotation.canvas_elem.getBoundingClientRect();
+                const ctx = data_mgr[id].annotation.canvas_elem.getContext("2d", { willReadFrequently: true });
+                const r_id_i = selected_ids.length - 1 - id_i;
+                ctx.strokeStyle = `#${params.lower_upper_colors[r_id_i].toString(16)}`;
+                ctx.lineWidth = 10;
+                const line_y = [rect.height, 0][r_id_i];
+                ctx.beginPath();
+                [[0, rect.height / 2], [0, line_y], [rect.width, line_y], [rect.width, rect.height / 2]].forEach((p, pi) => {
+                    pi === 0 ? ctx.moveTo(...p) : ctx.lineTo(...p);
+                })
+                ctx.stroke();
+
+                data_mgr[id].annotation.paint_separated_meshes();
+            });
+            selected_handler({ integrate_bins, selected_ids, integrated_meshes, data_mgr, output_canvas_modules });
+        });
+        document.body.addEventListener("click", ev => {
+            if (["CANVAS", "BUTTON"].every(e => ev.target.tagName !== e)) {
+                selected_ids.forEach(id => {
+                    reset_canvas_background(data_mgr[id].annotation.canvas_elem, data_mgr[id].annotation.default_paint);
+                    data_mgr[id].annotation.clear_separated_mesh();
+                })
+                selected_ids.length = 0;
+            }
+        })
+        document.getElementById("integrate_btn").addEventListener("click", e => {
+            selected_handler({ integrate_bins, selected_ids, integrated_meshes, data_mgr, output_canvas_modules });
+        });
+
+        let paint_bin_mgr_id = undefined;
+        let paint_bin_mgr = undefined;
+        const paint_bin = (increment) => {
+            if (selected_ids[0] === undefined) {
+                return;
+            }
+            const selected_id = selected_ids[0];
+            if (paint_bin_mgr_id !== selected_id) {
+                paint_bin_mgr_id = selected_id;
+                paint_bin_mgr?.clear();
+                const data = data_mgr[selected_id];
+                paint_bin_mgr = create_paint_bin_mgr({
+                    THREE, scene: data.threejs_modules.scene, render: data.threejs_modules.render
+                    , scale: params.threejs_scale, bins: data.bins, bin2mesh,
+                    disp_desc: (min_b_index_upper_bins) => {
+                        document.getElementById("paint_bin_selected").innerText = min_b_index_upper_bins ?? "";
+                    },
+                });
+            }
+            paint_bin_mgr.next({ increment });
+            paint_bin_mgr.paint();
+        }
+        document.body.addEventListener("keyup", e => {
+            if ((e.key === "w" || e.key === "s")) {
+                paint_bin(e.key === "w");
+            }
+        });
+        Array.from(document.getElementsByClassName("paint_bin_btn")).forEach(e => e.addEventListener("click", e => {
+            paint_bin(e.target.id === "paint_bin_up_btn");
+
+            // // console.log(document.getElementById("canvas_container").style.width="1000px");
+            // console.log(document.getElementById("canvas_container").firstChild)
+            // document.getElementById("canvas_container").insertBefore([
+            //     document.createElement("div"),
+            //     e=>e.style.display = "inline-block",
+            //     e=>e.style.width = "100px",
+            // ].a2e(),document.getElementById("canvas_container").firstChild)
+        }));
+
+        document.getElementById("download_btn").addEventListener("click", e => {
+            if (integrated_meshes.meshes.length !== 2) {
+                document.getElementById("download_console").innerText = "統合した土器を作成してください。";
+                return;
+            }
+            document.getElementById("download_console").innerText = "";
+
+            const now = new Date();
+            const filename = integrated_meshes.gltf_filenames.toReversed().map(e => e.replace(/\.[^.]+$/, "")).join("_") + ".obj";
+            let obj_strings = `# lower,upper = ${integrated_meshes.gltf_filenames.toReversed().join(",")}\n`;
+            obj_strings += `# ${now.toDateString()} ${now.toTimeString()} created by joumon.html`;
+            integrated_meshes.meshes.forEach(mesh => {
+                const pos = mesh.position.toArray();
+                const scale = mesh.scale.toArray();
+                mesh.geometry.attributes.position.array.forEach((pt, pt_i) => {
+                    if (pt_i % 3 === 0) {
+                        obj_strings += "\nv";
+                    }
+                    obj_strings += ` ${(pt * scale[pt_i % 3] + pos[pt_i % 3]) / params.threejs_scale}`;
+                })
+            })
+            // console.log(obj_strings);
+            // console.log(filename);
+
+            download(filename, obj_strings)
+        });
+    }
+
+    // document.getElementById("gltf_filename").innerText = params.gltf_filename;
+    // document.getElementById("bin_count").innerText = params.bin_count;
+
+
+    main();
+
+</script>
+
+</body>
+
+</html>
